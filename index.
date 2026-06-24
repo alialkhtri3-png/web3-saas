@@ -1,0 +1,156 @@
+// ================================
+// ARWEAVE CLUSTER AI - SINGLE FILE
+// ================================
+
+import axios from "axios";
+
+// ====== CONFIG ======
+const ARWEAVE_GRAPHQL = "https://arweave.net/graphql";
+
+// ====== HELPERS ======
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// ====== FETCH TRANSACTIONS ======
+async function fetchTransactions(limit = 100) {
+  const query = {
+    query: `
+      query {
+        transactions(first: ${limit}) {
+          edges {
+            node {
+              id
+              owner {
+                address
+              }
+              recipient
+              quantity {
+                ar
+              }
+              fee {
+                ar
+              }
+              block {
+                height
+                timestamp
+              }
+            }
+          }
+        }
+      }
+    `
+  };
+
+  const res = await axios.post(ARWEAVE_GRAPHQL, query);
+  return res.data.data.transactions.edges.map(e => e.node);
+}
+
+// ====== GRAPH BUILD ======
+function buildGraph(txs) {
+  const graph = new Map(); // address -> connections
+  const balances = new Map();
+
+  for (const tx of txs) {
+    const from = tx.owner.address;
+    const to = tx.recipient;
+
+    const amount = parseFloat(tx.quantity?.ar || 0);
+
+    if (!graph.has(from)) graph.set(from, []);
+    if (!graph.has(to)) graph.set(to, []);
+
+    graph.get(from).push(to);
+
+    balances.set(from, (balances.get(from) || 0) + amount);
+    balances.set(to, (balances.get(to) || 0) - amount);
+  }
+
+  return { graph, balances };
+}
+
+// ====== FIND WHALES ======
+function findWhales(balances, top = 10) {
+  return [...balances.entries()]
+    .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+    .slice(0, top)
+    .map(([addr, bal]) => ({ addr, balance: bal }));
+}
+
+// ====== ROOT WALLETS ======
+function findRoots(graph) {
+  const incoming = new Set();
+
+  for (const [, outs] of graph.entries()) {
+    for (const to of outs) incoming.add(to);
+  }
+
+  const roots = [];
+  for (const addr of graph.keys()) {
+    if (!incoming.has(addr)) roots.push(addr);
+  }
+
+  return roots;
+}
+
+// ====== SIMPLE CYCLE DETECTION ======
+function detectCycles(graph) {
+  const visited = new Set();
+  const stack = new Set();
+  let cycles = 0;
+
+  function dfs(node) {
+    if (stack.has(node)) {
+      cycles++;
+      return;
+    }
+    if (visited.has(node)) return;
+
+    visited.add(node);
+    stack.add(node);
+
+    const neighbors = graph.get(node) || [];
+    for (const n of neighbors) dfs(n);
+
+    stack.delete(node);
+  }
+
+  for (const node of graph.keys()) {
+    dfs(node);
+  }
+
+  return cycles;
+}
+
+// ====== MAIN ======
+async function main() {
+  console.log("🚀 Starting Arweave Intelligence Scan...\n");
+
+  const txs = await fetchTransactions(200);
+
+  const { graph, balances } = buildGraph(txs);
+
+  console.log("📊 Nodes:", graph.size);
+
+  let edges = 0;
+  for (const v of graph.values()) edges += v.length;
+  console.log("🔗 Edges:", edges);
+
+  const whales = findWhales(balances);
+  const roots = findRoots(graph);
+  const cycles = detectCycles(graph);
+
+  console.log("\n🧠 ANALYSIS REPORT");
+  console.log("==================");
+
+  console.log("\n🔥 WHALES:");
+  console.table(whales);
+
+  console.log("\n🌱 ROOT WALLETS:");
+  console.table(roots.slice(0, 10));
+
+  console.log("\n🔁 CYCLES:");
+  console.log(cycles);
+
+  console.log("\n✅ DONE: Graph generated");
+}
+
+main().catch(console.error);

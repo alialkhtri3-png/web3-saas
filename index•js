@@ -1,0 +1,171 @@
+const axios = require("axios");
+
+// =====================
+// CONFIG
+// =====================
+const LIMIT = 50;
+const GRAPH_ENDPOINT = "https://arweave.net/graphql";
+
+// =====================
+// SAFE FETCH (handles DNS failure)
+// =====================
+async function fetchTxs(limit = 50) {
+  try {
+    const res = await axios.post(GRAPH_ENDPOINT, {
+      query: `
+        query {
+          transactions(first: ${limit}) {
+            edges {
+              node {
+                id
+                owner { address }
+                recipient
+                quantity { ar }
+              }
+            }
+          }
+        }
+      `
+    });
+
+    return res.data?.data?.transactions?.edges || [];
+  } catch (err) {
+    console.log("⚠️ Network error, using mock data...");
+
+    // fallback mock dataset
+    return [
+      { node: { owner: { address: "A1" }, recipient: "B1", quantity: { ar: "5" } } },
+      { node: { owner: { address: "A1" }, recipient: "B2", quantity: { ar: "50" } } },
+      { node: { owner: { address: "B1" }, recipient: "C1", quantity: { ar: "2" } } },
+      { node: { owner: { address: "C1" }, recipient: "A1", quantity: { ar: "10" } } }
+    ];
+  }
+}
+
+// =====================
+// GRAPH BUILDER
+// =====================
+function buildGraph(edges) {
+  const graph = new Map();
+  const balances = new Map();
+  const txCount = new Map();
+
+  for (const e of edges) {
+    const from = e.node.owner.address;
+    const to = e.node.recipient;
+    const val = parseFloat(e.node.quantity?.ar || 0);
+
+    if (!from || !to) continue;
+
+    if (!graph.has(from)) graph.set(from, []);
+    graph.get(from).push(to);
+
+    balances.set(from, (balances.get(from) || 0) - val);
+    balances.set(to, (balances.get(to) || 0) + val);
+
+    txCount.set(from, (txCount.get(from) || 0) + 1);
+  }
+
+  return { graph, balances, txCount };
+}
+
+// =====================
+// RISK SCORING ENGINE
+// =====================
+function scoreWallet(addr, bal, txs, graph) {
+  let score = 50; // base risk
+
+  // balance impact
+  if (bal > 100) score -= 25;
+  if (bal > 1000) score -= 40;
+  if (bal < 0) score += 20;
+
+  // activity
+  if (txs > 50) score += 20;
+  if (txs < 2) score += 15;
+
+  // network connectivity
+  const connections = graph.get(addr)?.length || 0;
+  if (connections > 10) score -= 15;
+  if (connections === 0) score += 10;
+
+  return Math.max(0, Math.min(100, score));
+}
+
+// =====================
+// LABEL SYSTEM
+// =====================
+function label(score) {
+  if (score >= 75) return "🔴 HIGH RISK";
+  if (score >= 50) return "🟠 MEDIUM RISK";
+  if (score >= 25) return "🟡 LOW RISK";
+  return "🟢 SAFE";
+}
+
+// =====================
+// CLUSTER DETECTION
+// =====================
+function detectClusters(edges) {
+  const clusters = [];
+
+  for (const e of edges) {
+    let found = false;
+
+    for (const c of clusters) {
+      if (c.has(e.node.owner.address) || c.has(e.node.recipient)) {
+        c.add(e.node.owner.address);
+        c.add(e.node.recipient);
+        found = true;
+        break;
+      }
+    }
+
+    if (!found) {
+      clusters.push(new Set([e.node.owner.address, e.node.recipient]));
+    }
+  }
+
+  return clusters.map(c => [...c]);
+}
+
+// =====================
+// MAIN
+// =====================
+async function main() {
+  console.log("🚀 AI Platform v1 - Wallet Risk Scoring\n");
+
+  const edges = await fetchTxs(LIMIT);
+  const { graph, balances, txCount } = buildGraph(edges);
+
+  const results = [...balances.entries()].map(([addr, bal]) => {
+    const txs = txCount.get(addr) || 0;
+    const score = scoreWallet(addr, bal, txs, graph);
+
+    return {
+      address: addr,
+      balance: Number(bal.toFixed ? bal.toFixed(4) : bal),
+      txs,
+      riskScore: score,
+      label: label(score)
+    };
+  });
+
+  const clusters = detectClusters(edges);
+
+  console.log("📊 WALLETS RISK TABLE");
+  console.table(results.slice(0, 15));
+
+  console.log("\n🧩 CLUSTERS:", clusters.length);
+
+  const highRisk = results.filter(x => x.riskScore >= 75).length;
+  const bots = results.filter(x => x.txs > 80).length;
+
+  console.log("\n🔥 INSIGHTS:");
+  console.log("- High Risk Wallets:", highRisk);
+  console.log("- Bot-like Wallets:", bots);
+  console.log("- Total Clusters:", clusters.length);
+
+  console.log("\n✅ DONE");
+}
+
+main().catch(console.error);
